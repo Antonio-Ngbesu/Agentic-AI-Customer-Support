@@ -1,0 +1,54 @@
+name: Deploy to Staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Docker image tag to deploy"
+        required: true
+        default: "latest"
+
+jobs:
+  deploy-staging:
+    runs-on: ubuntu-latest
+    environment: staging
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v1
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Deploy to staging slot
+        uses: azure/webapps-deploy@v2
+        with:
+          app-name: ${{ secrets.AZURE_WEBAPP_NAME }}
+          slot-name: staging
+          images: ${{ secrets.ACR_LOGIN_SERVER }}/customer-support-agent:${{ github.event.inputs.image_tag }}
+
+      - name: Run integration tests
+        run: |
+          # Wait for deployment
+          sleep 90
+
+          # Run comprehensive tests
+          python tests/integration/test_staging.py
+        env:
+          STAGING_URL: https://${{ secrets.AZURE_WEBAPP_NAME }}-staging.azurewebsites.net
+
+      - name: Promote to production
+        if: success()
+        run: |
+          az webapp deployment slot swap \
+            --resource-group ${{ secrets.AZURE_RESOURCE_GROUP }} \
+            --name ${{ secrets.AZURE_WEBAPP_NAME }} \
+            --slot staging \
+            --target-slot production
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          echo "Deployment failed, keeping staging slot for debugging"
+          # Optionally restart the staging slot with previous version
